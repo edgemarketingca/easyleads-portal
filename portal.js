@@ -99,24 +99,60 @@ async function api(action, body){
 
 /* ---------- state & periods ---------- */
 const S = {session: null, me: null, domain: '', period: '30', dash: 0, editing: false, cache: {}, layout: null, ui: {}};
-const PERIODS = [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['month', 'This month'], ['lastmonth', 'Last month']];
+const PERIODS = [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['custom', 'Custom']];
+/* A custom period is kept as "c:2026-01-01:2026-06-30" (local days, both included). */
+const CUSTOM_MIN = '2015-01-01', CUSTOM_MAX_DAYS = 1096;
+const ymd = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+const daysIn = (s, e) => Math.round((e - s) / day) + 1;
+function customOf(p){
+  const m = /^c:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(p || ''); if (!m) return null;
+  const s = ymd(m[1]), e = ymd(m[2]), now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (!s || !e || s > e || e > today || m[1] < CUSTOM_MIN || daysIn(s.getTime(), e.getTime()) > CUSTOM_MAX_DAYS) return null;
+  return {s: s.getTime(), e: e.getTime()};
+}
+const okPeriod = p => PERIODS.some(x => x[0] === p && p !== 'custom') || !!customOf(p);
+const shortD = (t, yr) => new Date(t).toLocaleDateString('en-CA', yr ? {month: 'short', day: 'numeric', year: 'numeric'} : {month: 'short', day: 'numeric'});
+const customLabel = p => { const c = customOf(p); if (!c) return 'Custom'; const y = new Date(c.s).getFullYear() !== new Date(c.e).getFullYear(); return shortD(c.s, y) + ' – ' + shortD(c.e, true); };
+const periodLabel = p => { p = p || S.period; return customOf(p) ? customLabel(p) : ((PERIODS.find(x => x[0] === p) || [0, ''])[1]); };
 function range(p){
   p = p || S.period;
   const now = new Date(), end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   if (p === 'month') return {s: new Date(now.getFullYear(), now.getMonth(), 1).getTime(), e: end.getTime()};
   if (p === 'lastmonth') return {s: new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime(), e: new Date(now.getFullYear(), now.getMonth(), 0).getTime()};
+  if (p === 'year') return {s: new Date(now.getFullYear(), 0, 1).getTime(), e: end.getTime()};
+  const c = customOf(p); if (c) return c;
   const n = Number(p) || 30;
-  return {s: end.getTime() - (n - 1) * day, e: end.getTime()};
+  const s = new Date(end); s.setDate(s.getDate() - (n - 1));
+  return {s: s.getTime(), e: end.getTime()};
 }
-/* The period before, the same length, to compare with. */
+/* The period to compare with. This month / this year: the same days a month / a year earlier.
+   Everything else: the days just before, the same number of days (counted in days, so a
+   daylight-saving change never shifts a date). */
 function prevRange(p){
   p = p || S.period;
   const r = range(p);
   if (p === 'month'){ const s = new Date(r.s); const ps = new Date(s.getFullYear(), s.getMonth() - 1, 1); const last = new Date(s.getFullYear(), s.getMonth(), 0); const e = new Date(ps.getFullYear(), ps.getMonth(), Math.min(new Date(r.e).getDate(), last.getDate())); return {s: ps.getTime(), e: e.getTime()}; }
   if (p === 'lastmonth'){ const s = new Date(r.s); return {s: new Date(s.getFullYear(), s.getMonth() - 1, 1).getTime(), e: new Date(s.getFullYear(), s.getMonth(), 0).getTime()}; }
-  const len = r.e - r.s + day;
-  return {s: r.s - len, e: r.s - day};
+  if (p === 'year'){ const e = new Date(r.e), y = e.getFullYear() - 1, last = new Date(y, e.getMonth() + 1, 0).getDate(); return {s: new Date(y, 0, 1).getTime(), e: new Date(y, e.getMonth(), Math.min(e.getDate(), last)).getTime()}; }
+  const n = daysIn(r.s, r.e), ps = new Date(r.s), pe = new Date(r.s);
+  ps.setDate(ps.getDate() - n); pe.setDate(pe.getDate() - 1);
+  return {s: ps.getTime(), e: pe.getTime()};
 }
+/* Long periods are charted by week (over 4 months) or by month (over 13 months), so a year
+   reads as a trend instead of 365 jagged points. Every total still counts each day. */
+function bins(r){
+  const n = daysIn(r.s, r.e);
+  if (n <= 120) return {n, i: at => Math.floor((at - r.s) / day), label: i => shortD(r.s + i * day)};
+  /* Weeks end on the last day, so the latest point is a full week; any short week is the first one. */
+  if (n <= 400){ const off = (7 - n % 7) % 7, w = Math.ceil(n / 7);
+    return {n: w, i: at => { const d = Math.floor((at - r.s) / day); return d < 0 ? -1 : Math.floor((d + off) / 7); }, label: i => 'Week of ' + shortD(new Date(r.s).setDate(new Date(r.s).getDate() + Math.max(0, i * 7 - off)))}; }
+  const s = new Date(r.s), e = new Date(r.e), m = (e.getFullYear() - s.getFullYear()) * 12 + e.getMonth() - s.getMonth() + 1;
+  return {n: m, i: at => { if (at < r.s) return -1; const d = new Date(at); return (d.getFullYear() - s.getFullYear()) * 12 + d.getMonth() - s.getMonth(); },
+    label: i => new Date(s.getFullYear(), s.getMonth() + i, 1).toLocaleDateString('en-CA', {month: 'short', year: 'numeric'})};
+}
+const binLabels = r => { const b = bins(r), a = []; for (let i = 0; i < b.n; i++) a.push(b.label(i)); return a; };
+/* Google keeps 16 months of Search Console data; days before that come back empty, not zero. */
+const gscFloor = () => { const d = new Date(); d.setMonth(d.getMonth() - 16); d.setDate(d.getDate() + 2); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
 const inR = (x, r) => x.at >= r.s && x.at < r.e + day;
 /* One request covers this period and the one before, so every widget can show the change. */
 /* A small key-value store in IndexedDB. localStorage on this site is nearly full with the
@@ -149,15 +185,18 @@ const shape = (kind, j, cur, prev) => { const all = j.rows || []; return {all, r
 /* What is already loaded for a kind of data, to draw at once (no loading flash); ok = still fresh. */
 function getNow(kind, p){
   const cur = range(p), prev = ONE_K[kind] ? cur : prevRange(p);
-  const c = S.cache[[S.domain, kind, iso(prev.s), iso(cur.e)].join('|')];
+  const c = S.cache[[S.domain, kind, iso(prev.s), iso(cur.s), iso(cur.e)].join('|')];
   return c && c.v !== undefined ? {v: c.v, ok: c.vp === c.p && Date.now() - c.at < 4 * 60000} : null;
 }
 function get(kind, p){
   const cur = range(p), prev = ONE_K[kind] ? cur : prevRange(p);
-  const k = [S.domain, kind, iso(prev.s), iso(cur.e)].join('|');
+  const k = [S.domain, kind, iso(prev.s), iso(cur.s), iso(cur.e)].join('|');
   const c = S.cache[k];
   if (c && Date.now() - c.at < 4 * 60000) return c.p;
-  const body = {session: S.session, domain: S.domain, kind, start: iso(prev.s), end: iso(cur.e)};
+  /* cur: where this period starts (Google Analytics totals its pages, cities and channels from there);
+     pstart: where the comparison starts, for the kinds asked for this period only. */
+  const body = {session: S.session, domain: S.domain, kind, start: iso(prev.s), end: iso(cur.e), cur: iso(cur.s)};
+  if (ONE_K[kind]) body.pstart = iso(prevRange(p).s);
   const lk = LKEY + ((S.me && S.me.user && S.me.user.email) || '') + '|' + k;
   const check = j => { if (j.error){ const e = new Error(j.error); e.code = j.error; e.scope = j.scope; throw e; } return j; };
   const keep = j => { const sig = sigOf(j); kv.set(lk, {at: Date.now(), sig, j}); return sig; };
@@ -375,7 +414,7 @@ function smooth(pts){
   }
   return d;
 }
-function daySeries(rows, r){ const days = Math.round((r.e - r.s) / day) + 1, a = new Array(days).fill(0); (rows || []).forEach(x => { const i = Math.floor((x.at - r.s) / day); if (i >= 0 && i < days) a[i]++; }); return a; }
+function daySeries(rows, r){ const b = bins(r), a = new Array(b.n).fill(0); (rows || []).forEach(x => { const i = b.i(x.at); if (i >= 0 && i < b.n) a[i]++; }); return a; }
 function lineChart(h, labels, series, height){
   const H = height || 230, W0 = 640, pad = {l: 34, r: 12, t: 14, b: 26};
   const max = Math.max(1, ...series.flatMap(s => s.values));
@@ -432,7 +471,9 @@ function drawKpis(h, D){
   if (D.ga){ const a = D.ga.rows.filter(x => x.t === 'd'), b = D.ga.prev.filter(x => x.t === 'd'), sa = gaSum(a, 's'), sb = gaSum(b, 's');
     t.push(tile('web_kpis', 'Website visits', fmt(sa), delta(sa, sb), D.forms && sa ? pct(D.forms.rows.length, sa) + ' became leads' : fmt(gaSum(a, 'n')) + ' new visitors', 'source', T.web, spark(gaSeries(a, r, 's'), T.web))); }
   void pr;
-  h.innerHTML = t.length ? '<div class="kpis fade-in">' + t.join('') + '</div>' : '<div class="empty">Nothing to show yet.</div>';
+  /* A very busy account can have more than one request reads: say which numbers stop short rather than show a quietly smaller one. */
+  const cap = [['forms', 'form leads'], ['calls', 'calls'], ['contacts', 'contacts']].filter(x => D[x[0]] && D[x[0]].extra && D[x[0]].extra.capped).map(x => x[1]);
+  h.innerHTML = t.length ? '<div class="kpis fade-in">' + t.join('') + '</div>' + (cap.length ? '<div class="foot-note">This period and the one before have more ' + cap.join(', ') + ' than one view can read, so the oldest aren’t counted. Pick a shorter period for exact numbers.</div>' : '') : '<div class="empty">Nothing to show yet.</div>';
   h.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => openList(b.dataset.go)));
 }
 /* ----- Lead inbox ----- */
@@ -576,7 +617,7 @@ function drawInbox(h, D, it){
   const cities = groupBy(rows, cityOf), top = cities[0];
   const latest = rows[0];
   h.innerHTML = '<div class="fade-in"><div class="ib-stats">' +
-    '<div class="ib-stat"><div class="l">Submissions' + ic('form', 16) + '</div><div class="v">' + fmt(rows.length) + delta(rows.length, prev.length) + '</div><div class="n">' + esc(PERIODS.find(p => p[0] === S.period)[1]) + ' · ' + fmt(prev.length) + ' before</div></div>' +
+    '<div class="ib-stat"><div class="l">Submissions' + ic('form', 16) + '</div><div class="v">' + fmt(rows.length) + delta(rows.length, prev.length) + '</div><div class="n">' + esc(periodLabel()) + ' · ' + fmt(prev.length) + ' before</div></div>' +
     '<div class="ib-stat"><div class="l">People' + ic('users', 16) + '</div><div class="v">' + fmt(people) + '</div><div class="n" data-ppn>different senders</div></div>' +
     '<div class="ib-stat"><div class="l">Top city' + ic('pin', 16) + '</div><div class="v" title="' + esc(top ? top.k : '') + '">' + esc(top ? top.k : '—') + '</div><div class="n">' + (top ? pct(top.n, rows.length) + ' of submissions' : 'no city given yet') + '</div></div>' +
     '<div class="ib-stat"><div class="l">Latest' + ic('cal', 16) + '</div><div class="v">' + esc(latest ? relDay(latest.at) : '—') + '</div><div class="n">' + esc(latest ? fullDate(latest.at) : 'no submissions yet') + '</div></div></div>' +
@@ -694,7 +735,7 @@ function csv(name, rows){
 /* ----- trend, sources, locations ----- */
 function drawTrend(h, D, it){
   const r = range(), days = Math.round((r.e - r.s) / day) + 1, labels = [];
-  for (let i = 0; i < days; i++) labels.push(new Date(r.s + i * day).toLocaleDateString('en-CA', {month: 'short', day: 'numeric'}));
+  labels.push(...binLabels(r));
   const series = [];
   if (D.forms) series.push({name: 'Form leads', values: daySeries(D.forms.rows, r), color: T.forms});
   if (D.calls) series.push({name: 'Calls', values: daySeries(D.calls.rows, r), color: T.calls});
@@ -752,7 +793,7 @@ function drawForms(h, D){
 }
 /* ----- website traffic (Google Analytics) ----- */
 const gaSum = (rows, k) => rows.reduce((s, x) => s + (Number(x[k]) || 0), 0);
-function gaSeries(rows, r, k){ const days = Math.round((r.e - r.s) / day) + 1, a = new Array(days).fill(0); rows.forEach(x => { const i = Math.floor((x.at - r.s) / day); if (i >= 0 && i < days) a[i] += Number(x[k]) || 0; }); return a; }
+function gaSeries(rows, r, k){ const b = bins(r), a = new Array(b.n).fill(0); rows.forEach(x => { const i = b.i(x.at); if (i >= 0 && i < b.n) a[i] += Number(x[k]) || 0; }); return a; }
 const gaGroup = (rows, kf, vf) => { const m = {}; rows.forEach(x => { const k = kf(x); if (!k) return; m[k] = (m[k] || 0) + vf(x); }); return Object.keys(m).map(k => ({k, n: m[k]})).sort((a, b) => b.n - a.n); };
 const gaNone = '<div class="empty">No website visits recorded in this period yet.</div>';
 function drawWebKpis(h, D){
@@ -771,7 +812,7 @@ function drawWebKpis(h, D){
 }
 function drawWebTrend(h, D){
   const r = range(), days = Math.round((r.e - r.s) / day) + 1, labels = [];
-  for (let i = 0; i < days; i++) labels.push(new Date(r.s + i * day).toLocaleDateString('en-CA', {month: 'short', day: 'numeric'}));
+  labels.push(...binLabels(r));
   const a = D.ga.rows.filter(x => x.t === 'd');
   if (!a.length){ h.innerHTML = gaNone; return; }
   const series = [{name: 'Visits', values: gaSeries(a, r, 's'), color: T.web}, {name: 'New visitors', values: gaSeries(a, r, 'n'), color: '#7c3aed'}];
@@ -804,10 +845,20 @@ const scTot = rows => { const c = gaSum(rows, 'c'), i = gaSum(rows, 'i'), pw = r
 const pos1 = n => n ? (Math.round(n * 10) / 10).toFixed(1) : '—';
 const posDelta = (a, b) => { if (!a || !b) return ''; const d = Math.round((b - a) * 10) / 10; return !d ? '<span class="delta flat">0</span>' : '<span class="delta ' + (d > 0 ? 'up' : 'down') + '">' + (d > 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(1) + '</span>'; };
 const scNone = '<div class="empty">No Google search data for this period yet. Search Console reports two to three days late.</div>';
+const scKeep = (r, pr) => { const fl = gscFloor(); return r.s < fl ? '<div class="foot-note">Google keeps 16 months of search data, so nothing before ' + esc(shortD(fl, true)) + ' is counted here.</div>'
+  : pr && pr.s < fl ? '<div class="foot-note">Google keeps 16 months of search data, so there’s no full period before this one to compare with.</div>' : ''; };
 const isSearchLead = f => chGroup(f.channel) === 'Organic' || /google\s*\/\s*organic|bing\s*\/\s*organic/i.test(f.source || '');
 function drawScKpis(h, D){
-  const r = range(), a = scDays(D, r), b = scDays(D, prevRange()), A = scTot(a), B = scTot(b);
-  if (!a.length && !b.length){ h.innerHTML = scNone; return; }
+  const r = range(), pr = prevRange(), fl = gscFloor(), a = scDays(D, r), b = pr.s < fl ? [] : scDays(D, pr), A = scTot(a), B = scTot(b);
+  if (!a.length && !b.length){ h.innerHTML = scNone + scKeep(r, pr); return; }
+  /* No full period before to compare with: say so instead of showing a made-up rise. */
+  if (pr.s < fl){ const tile = (label, val, note, icon, tint, sp) => '<div class="kpi" style="--t:' + tint + ';cursor:default"><div class="l">' + esc(label) + ic(icon, 16) + '</div><div class="v">' + val + '</div><div class="n">' + note + '</div>' + (sp || '') + '</div>';
+    h.innerHTML = '<div class="kpis fade-in">' + [
+      tile('Clicks from Google', fmt(A.c), 'in ' + esc(rangeText()), 'search', SC_C, spark(gaSeries(a, r, 'c'), SC_C)),
+      tile('Impressions', fmt(A.i), 'times the site showed up in results', 'eye', SC_I, spark(gaSeries(a, r, 'i'), SC_I)),
+      tile('Click rate', A.i ? (A.ctr * 100).toFixed(1) + '%' : '—', 'of people who saw it clicked', 'target', '#16a37a'),
+      tile('Average position', pos1(A.pos), 'place in Google’s results (1 is the top)', 'bolt', '#d97706')].join('') + '</div>' + scKeep(r, pr);
+    return; }
   const tile = (label, val, d, note, icon, tint, sp) => '<div class="kpi" style="--t:' + tint + ';cursor:default"><div class="l">' + esc(label) + ic(icon, 16) + '</div><div class="v">' + val + (d || '') + '</div><div class="n">' + note + '</div>' + (sp || '') + '</div>';
   h.innerHTML = '<div class="kpis fade-in">' + [
     tile('Clicks from Google', fmt(A.c), delta(A.c, B.c), 'vs ' + fmt(B.c) + ' the period before', 'search', SC_C, spark(gaSeries(a, r, 'c'), SC_C)),
@@ -817,14 +868,15 @@ function drawScKpis(h, D){
 }
 function drawScTrend(h, D){
   const r = range(), days = Math.round((r.e - r.s) / day) + 1, labels = [];
-  for (let i = 0; i < days; i++) labels.push(new Date(r.s + i * day).toLocaleDateString('en-CA', {month: 'short', day: 'numeric'}));
+  labels.push(...binLabels(r));
   const a = scDays(D, r);
   if (!a.length){ h.innerHTML = scNone; return; }
   /* Google is two to three days behind: end the chart on its last day rather than dropping to zero. */
-  const last = Math.min(days, Math.floor((Math.max(...a.map(x => x.at)) - r.s) / day) + 1), cut = v => v.slice(0, last);
+  const last = Math.min(labels.length, bins(r).i(Math.max(...a.map(x => x.at))) + 1), cut = v => v.slice(0, last);
   const series = [{name: 'Clicks from Google', values: cut(gaSeries(a, r, 'c')), color: SC_C}];
   if (D.forms) series.push({name: 'Leads from search', values: cut(daySeries(D.forms.rows.filter(isSearchLead), r)), color: '#0f9d6b'});
   lineChart(h, cut(labels), series, 240);
+  if (r.s < gscFloor()) h.insertAdjacentHTML('beforeend', scKeep(r));
 }
 function drawScDevices(h, D){
   const rows = D.gsc.all.filter(x => x.t === 'v'), name = {MOBILE: 'Phone', DESKTOP: 'Computer', TABLET: 'Tablet'}, col = {MOBILE: SC_C, DESKTOP: '#0f9d6b', TABLET: '#d97706'};
@@ -893,7 +945,7 @@ function drawAiKpis(h, D){
 }
 function drawAiTrend(h, D){
   const r = range(), days = Math.round((r.e - r.s) / day) + 1, labels = [];
-  for (let i = 0; i < days; i++) labels.push(new Date(r.s + i * day).toLocaleDateString('en-CA', {month: 'short', day: 'numeric'}));
+  labels.push(...binLabels(r));
   const a = aiVisits(D, r), series = [];
   if (D.ai && D.ai.extra && D.ai.extra.ga !== false) series.push({name: 'Visits from AI assistants', values: gaSeries(a, r, 's'), color: AI_C});
   if (D.forms) series.push({name: 'Leads from AI assistants', values: daySeries(D.forms.rows.filter(isAiLead), r), color: '#0f9d6b'});
@@ -974,7 +1026,7 @@ function drawEmail(h, D, it){
     (E.extra && E.extra.truncated ? '<div class="foot-note">This period has a lot of email; the oldest messages may not be counted. Pick a shorter period for exact numbers.</div>' : '') +
     '<div class="foot-note">Delivered and failed are ' + esc(BRAND) + '’s own counts for each send. Opens and clicks aren’t shared by ' + esc(BRAND) + '’s API, so they aren’t shown rather than guessed.</div></div>';
   const days = Math.round((r.e - r.s) / day) + 1, labels = [];
-  for (let i = 0; i < days; i++) labels.push(new Date(r.s + i * day).toLocaleDateString('en-CA', {month: 'short', day: 'numeric'}));
+  labels.push(...binLabels(r));
   lineChart(h.querySelector('[data-chart]'), labels, [{name: 'Sent', values: daySeries(sent, r), color: T.email}, {name: 'Replies', values: daySeries(rep, r), color: '#0f9d6b'}], 220);
   h.querySelectorAll('[data-c]').forEach(tr => { const go = () => openCampaign(camps[Number(tr.dataset.c)], repBy); tr.addEventListener('click', go); tr.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); });
   const rh = h.querySelector('[data-replies]');
@@ -1312,7 +1364,7 @@ function header(me, c){
       (me.clients.length > 1 ? '<button type="button" class="biz-btn" data-client aria-haspopup="listbox" aria-label="Switch business"><b>' + esc(c.name || '') + '</b><svg class="biz-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>' : '<b>' + esc(c.name || '') + '</b>') + '</div>' +
       (S.preview ? '<span class="pill warn hide-sm">' + ic('eye', 12) + ' Preview as client</span>' : '') : '<div class="sk" style="width:180px;height:38px;border-radius:14px"></div>') +
     '<div class="grow"></div>' +
-    (me ? '<div class="seg hide-sm" data-period>' + PERIODS.map(p => '<button type="button" data-p="' + p[0] + '"' + (p[0] === S.period ? ' class="on"' : '') + '>' + p[1] + '</button>').join('') + '</div>' +
+    (me ? '<div class="seg hide-sm" data-period>' + periodButtons() + '</div>' +
       '<div class="anchor"><button class="iconbtn tm-btn" type="button" data-team title="Your team: who is here and what they did" aria-label="Your team"><span data-teamav>' + ic('users') + '</span></button></div>' +
       '<div class="anchor"><button class="iconbtn" type="button" data-bell title="Form submissions" aria-label="Form submissions">' + ic('bell') + '<span class="spin" data-bells></span><span class="badge" data-bellc hidden></span></button></div>' +
       '<div class="anchor"><button class="iconbtn" type="button" data-phone title="Calls" aria-label="Calls">' + ic('phone') + '<span class="spin" data-phones></span><span class="badge" data-phonec hidden></span></button></div>' +
@@ -1331,7 +1383,7 @@ function renderApp(){
   const c = me.clients.find(x => x.domain === S.domain) || me.clients[0] || {};
   app.innerHTML = header(me, c) +
     '<main class="wrap' + (S.editing ? ' editing' : '') + '">' +
-    '<div class="seg mob-period" data-period>' + PERIODS.map(p => '<button type="button" data-p="' + p[0] + '"' + (p[0] === S.period ? ' class="on"' : '') + '>' + p[1] + '</button>').join('') + '</div>' +
+    '<div class="seg mob-period" data-period>' + periodButtons() + '</div>' +
     (me.edge ? '<div class="edgebar">' + ic('edit', 15) + '<div class="eb-t"><b>You’re arranging this dashboard as EDGE.</b> Whatever you set here is exactly what ' + esc(me.user.name || me.user.email) + ' sees.</div>' +
       '<button class="btn eb-std" type="button" data-std title="Every new login, and any login without a dashboard of its own, starts with these dashboards and tabs">' + ic('grid', 14) + 'Make this the standard for new logins</button>' + (srcOf() === 'easyleads' ? '<label class="btn eb-wr' + (ghLogin() ? ' on' : '') + '" title="What this login may change in Easyleads from the dashboard">' + ic('bolt', 14) + 'Easyleads access:<select data-wr>' + GH_LV.map((n, i) => '<option value="' + i + '"' + (ghLogin() === i ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label>' : '') + '</div>' : '') +
     (VD.length > 1 || canEdit() ? '<div class="tabs" role="tablist">' + VD.map(d => { const hid = !visDash(d); return '<button class="tab' + (d === dash ? ' on' : '') + '" type="button" role="tab" data-dash="' + L.dashes.indexOf(d) + '"' + (hid ? ' style="opacity:.5" title="Hidden from this business until something on it is available"' : '') + '>' + esc(d.name) + (hid ? ' · hidden' : '') + '</button>'; }).join('') +
@@ -1347,11 +1399,42 @@ function renderApp(){
   teamStart();
   botMount();
 }
+/* The period buttons; Custom shows the dates picked once it's in use. */
+const periodButtons = () => PERIODS.map(p => { const on = p[0] === 'custom' ? !!customOf(S.period) : p[0] === S.period;
+  return '<button type="button" data-p="' + p[0] + '"' + (on ? ' class="on"' : '') + (p[0] === 'custom' ? ' aria-haspopup="dialog" title="Pick any dates"' : '') + '>' + (p[0] === 'custom' ? ic('cal', 12) + ' ' + esc(on ? customLabel(S.period) : 'Custom') : p[1]) + '</button>'; }).join('');
+function setPeriod(p){ S.period = p; ls.set('el_period', S.period); renderApp(); }
+/* Any dates from 2015 up to today, at most three years at a time. */
+function customPop(btn){
+  const open = document.querySelector('[data-pop="period"]');
+  closePops(); if (open) return;
+  const now = new Date(), today = iso(now.getTime()), c = customOf(S.period) || range();
+  const ago = (m, d) => { const x = new Date(now.getFullYear(), now.getMonth(), now.getDate()); if (m) x.setMonth(x.getMonth() - m); if (d) x.setDate(x.getDate() + d); return iso(x.getTime()); };
+  const y = now.getFullYear();
+  const quick = [['Last 12 months', ago(12, 1), today], ['Last 6 months', ago(6, 1), today], [String(y - 1), (y - 1) + '-01-01', (y - 1) + '-12-31'], [String(y - 2), (y - 2) + '-01-01', (y - 2) + '-12-31']];
+  const m = document.createElement('div'); m.className = 'pop cpop'; m.dataset.pop = 'period'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', 'Pick dates');
+  m.innerHTML = '<h4>Pick dates</h4><div class="cp-q">' + quick.map((q, i) => '<button type="button" data-q="' + i + '">' + esc(q[0]) + '</button>').join('') + '</div>' +
+    '<div class="cp-row"><label>From<input type="date" data-s min="' + CUSTOM_MIN + '" max="' + today + '" value="' + iso(c.s) + '"></label><label>To<input type="date" data-e min="' + CUSTOM_MIN + '" max="' + today + '" value="' + iso(c.e) + '"></label></div>' +
+    '<div class="cp-msg" data-msg></div><div class="cp-go"><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn go" data-ok>Show these dates</button></div>' +
+    '<div class="pfoot">Compared with the same number of days just before. Up to three years at a time.</div>';
+  /* On phones the period strip scrolls sideways, so the picker opens below it instead of over it. */
+  const strip = btn.parentNode;
+  if (strip.classList.contains('mob-period')){ m.classList.add('inline'); strip.after(m); } else { strip.style.position = 'relative'; strip.appendChild(m); }
+  const si = m.querySelector('[data-s]'), ei = m.querySelector('[data-e]'), msg = m.querySelector('[data-msg]');
+  const check = () => { const s = si.value, e = ei.value, sd = ymd(s), ed = ymd(e);
+    const why = !sd || !ed ? 'Pick both dates.' : s < CUSTOM_MIN ? 'The earliest date is ' + shortD(ymd(CUSTOM_MIN).getTime(), true) + '.' : e > today ? 'The last date can’t be after today.' : s > e ? 'The first date comes after the last one.'
+      : daysIn(sd.getTime(), ed.getTime()) > CUSTOM_MAX_DAYS ? 'Pick three years or less.' : '';
+    msg.textContent = why || plural(daysIn(sd.getTime(), ed.getTime()), 'day'); msg.classList.toggle('bad', !!why); m.querySelector('[data-ok]').disabled = !!why; return !why; };
+  const apply = () => { if (check()) { closePops(); setPeriod('c:' + si.value + ':' + ei.value); } };
+  si.addEventListener('input', check); ei.addEventListener('input', check); check();
+  m.addEventListener('click', e => { e.stopPropagation(); const q = e.target.closest('[data-q]'); if (q){ const x = quick[Number(q.dataset.q)]; si.value = x[1]; ei.value = x[2]; if (check()) apply(); return; }
+    if (e.target.closest('[data-x]')) closePops(); if (e.target.closest('[data-ok]')) apply(); });
+  m.addEventListener('keydown', e => { if (e.key === 'Enter') apply(); if (e.key === 'Escape') closePops(); });
+}
 const rangeText = () => { const r = range(); return new Date(r.s).toLocaleDateString('en-CA', {month: 'short', day: 'numeric', year: 'numeric'}) + ' – ' + new Date(r.e).toLocaleDateString('en-CA', {month: 'short', day: 'numeric', year: 'numeric'}); };
 
 function wireTop(){
   const q = s => app.querySelector(s);
-  app.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => { S.period = b.dataset.p; ls.set('el_period', S.period); renderApp(); }));
+  app.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', e => { if (b.dataset.p === 'custom'){ e.stopPropagation(); customPop(b); return; } setPeriod(b.dataset.p); }));
   const cs = q('[data-client]'); if (cs) cs.addEventListener('click', e => { e.stopPropagation(); bizMenu(cs); });
   app.querySelectorAll('[data-dash]').forEach(b => b.addEventListener('click', () => { S.dash = Number(b.dataset.dash); renderApp(); }));
   const nd = q('[data-newdash]'); if (nd) nd.addEventListener('click', () => {
@@ -2109,7 +2192,7 @@ function startWith(session, me){
   const d = ls.get('el_domain', '');
   S.domain = me.clients.some(c => c.domain === d) ? d : (me.clients[0] || {}).domain || '';
   S.period = ls.get('el_period', '30');
-  if (!PERIODS.some(p => p[0] === S.period)) S.period = '30';
+  if (!okPeriod(S.period)) S.period = '30';
   if (!me.clients.length){ app.innerHTML = lgShell('<div class="lg-card"><div class="lg-logo"><img src="img/easyleads-logo.png" alt=""></div><h1>Almost there</h1><p class="lg-sub">Your account isn’t linked to a business yet. Your Easyleads team will let you know when it’s ready.</p><button class="lg-go" type="button" id="out"><span>Sign out</span></button></div>'); app.querySelector('#out').addEventListener('click', () => signOut()); return; }
   renderApp();
 }

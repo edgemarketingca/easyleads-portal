@@ -578,3 +578,19 @@ body.moving{cursor:grabbing;user-select:none;}
 .bot-who-ai i{width:6px;height:6px;border-radius:50%;background:#16a37a;animation:botPulse 1.8s ease-out infinite;}
 @keyframes botPulse{0%{box-shadow:0 0 0 0 rgba(22,163,122,.5)}70%{box-shadow:0 0 0 6px rgba(22,163,122,0)}100%{box-shadow:0 0 0 0 rgba(22,163,122,0)}}
 .bot-ht small.upd{color:#bfe3ff;opacity:1;}
+
+/* ---------- custom dates ---------- */
+.cpop{width:min(360px,calc(100vw - 24px));padding:10px;text-align:left;}
+.cpop.inline{position:static;width:auto;margin:-6px 0 14px;}
+.cpop .cp-q{display:flex;flex-wrap:wrap;gap:6px;margin:0 6px 10px;}
+.cpop .cp-q button{border:1px solid var(--line);background:#fff;border-radius:99px;padding:6px 11px;font-size:12.5px;font-weight:600;color:var(--ink-2);cursor:pointer;}
+.cpop .cp-q button:hover{border-color:var(--brand);color:var(--ink);}
+.cpop .cp-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 6px;}
+.cpop .cp-row label{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:600;color:var(--ink-3);}
+.cpop .cp-row input{font:inherit;font-size:13.5px;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px 9px;background:#fff;}
+.cpop .cp-msg{margin:8px 6px 0;font-size:12px;color:var(--ink-3);min-height:16px;}
+.cpop .cp-msg.bad{color:var(--bad,#c2342e);}
+.cpop .cp-go{display:flex;justify-content:flex-end;gap:8px;margin:10px 6px 8px;}
+.cpop .cp-go .btn[disabled]{opacity:.5;cursor:not-allowed;}
+.seg button svg{vertical-align:-2px;}
+.mob-period button{white-space:nowrap;flex:none;}
