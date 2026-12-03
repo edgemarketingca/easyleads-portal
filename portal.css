@@ -594,3 +594,7 @@ body.moving{cursor:grabbing;user-select:none;}
 .cpop .cp-go .btn[disabled]{opacity:.5;cursor:not-allowed;}
 .seg button svg{vertical-align:-2px;}
 .mob-period button{white-space:nowrap;flex:none;}
+/* Seven periods: keep each on one line and tighten the bar on narrower screens. */
+.seg button{white-space:nowrap;}
+@media(max-width:1280px){.top .seg button{padding:7px 9px;font-size:12px;}}
+@media(max-width:1060px){.top .seg button{padding:6px 7px;}}
